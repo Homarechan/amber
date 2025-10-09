@@ -259,7 +259,23 @@ impl Parser {
                 Ok(Statement::Return(expr))
             }
             Token::Ident(_) => {
+                // 代入文: Ident = Expr;
                 let save_pos = self.pos;
+                if let Token::Ident(name) = self.next() {
+                    if self.peek() == Token::Assign {
+                        self.next();
+                        let expr = self.parse_expression()?;
+                        if self.next() != Token::Semicolon {
+                            return Err(ParseError("Expected ';' after assignment".into()));
+                        }
+                        return Ok(Statement::Assign { name, expr });
+                    } else {
+                        self.pos = save_pos;
+                    }
+                } else {
+                    self.pos = save_pos;
+                }
+                // 変数宣言: Type Ident = Expr;
                 let ty = self.parse_type()?;
                 if let Token::Ident(_) = self.peek() {
                     let name = match self.next() {
@@ -497,10 +513,7 @@ impl Parser {
     }
 
     fn parse_binary_expr(&mut self, min_prec: usize) -> Result<Expression, ParseError> {
-        let mut lhs = match self.parse_primary(true) {
-            Ok(expr) => expr,
-            Err(e) => return Err(e),
-        };
+        let mut lhs = self.parse_primary(true)?;
         loop {
             match self.peek() {
                 Token::Comma
@@ -533,6 +546,12 @@ impl Parser {
                 }
                 Err(e) => return Err(e),
             };
+
+            log::debug(&format!(
+                "Parsed binary operation: {:?} {:?} {:?}",
+                lhs, op_token, rhs
+            ));
+
             let op = match op_token {
                 Token::Plus => BinOp::Add,
                 Token::Minus => BinOp::Sub,

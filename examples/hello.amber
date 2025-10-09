@@ -1,0 +1,11 @@
+
+func print(i64* x) -> void {
+    syscall(1, x, 8, 0); 
+}
+
+func main() -> i64 {
+    i64 pid = syscall(39, 0, 0, 0, 0, 0, 0);
+    print(pid);
+    syscall(60, 0, 0, 0, 0, 0, 0);
+    return 0;
+}

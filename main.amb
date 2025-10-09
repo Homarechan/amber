@@ -1,0 +1,7 @@
+
+func main() -> i64 {
+    i64 x = 5;
+    string y = "hello";
+    string z = y;
+    return y;
+}

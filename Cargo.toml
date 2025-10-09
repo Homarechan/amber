@@ -3,4 +3,14 @@ name = "amber"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+# Enable the LLVM backend (requires system LLVM and inkwell).
+# By default map the `llvm` feature to inkwell's `llvm15-0` feature so it
+# works with the system LLVM 15 installation. To use a different LLVM
+# install, change this feature mapping.
+llvm = ["inkwell/llvm15-0-prefer-dynamic"]
+
 [dependencies]
+# inkwell is optional and only included when the `llvm` feature is enabled.
+inkwell = { version = "0.4", optional = true }
+libc = "0.2"

@@ -1,0 +1,41 @@
+Date : 2025-08-29 12:41:25
+Directory : /home/kanimum/Workspace/amber
+Total : 13 files,  1908 codes, 60 comments, 193 blanks, all 2161 lines
+
+Languages
++----------+------------+------------+------------+------------+------------+
+| language | files      | code       | comment    | blank      | total      |
++----------+------------+------------+------------+------------+------------+
+| Rust     |         12 |      1,774 |         60 |        125 |      1,959 |
+| Markdown |          1 |        134 |          0 |         68 |        202 |
++----------+------------+------------+------------+------------+------------+
+
+Directories
++----------------------------------------------------+------------+------------+------------+------------+------------+
+| path                                               | files      | code       | comment    | blank      | total      |
++----------------------------------------------------+------------+------------+------------+------------+------------+
+| .                                                  |         13 |      1,908 |         60 |        193 |      2,161 |
+| . (Files)                                          |          1 |        134 |          0 |         68 |        202 |
+| src                                                |         11 |      1,774 |         59 |        124 |      1,957 |
+| tests                                              |          1 |          0 |          1 |          1 |          2 |
++----------------------------------------------------+------------+------------+------------+------------+------------+
+
+Files
++----------------------------------------------------+----------+------------+------------+------------+------------+
+| filename                                           | language | code       | comment    | blank      | total      |
++----------------------------------------------------+----------+------------+------------+------------+------------+
+| /home/kanimum/Workspace/amber/specification.md     | Markdown |        134 |          0 |         68 |        202 |
+| /home/kanimum/Workspace/amber/src/ast.rs           | Rust     |         92 |          1 |         10 |        103 |
+| /home/kanimum/Workspace/amber/src/codegen.rs       | Rust     |        236 |         15 |         17 |        268 |
+| /home/kanimum/Workspace/amber/src/codegen_llvm.rs  | Rust     |        205 |         12 |         20 |        237 |
+| /home/kanimum/Workspace/amber/src/error.rs         | Rust     |          9 |          1 |          5 |         15 |
+| /home/kanimum/Workspace/amber/src/lexer.rs         | Rust     |        349 |          5 |         14 |        368 |
+| /home/kanimum/Workspace/amber/src/lib.rs           | Rust     |         10 |          1 |          2 |         13 |
+| /home/kanimum/Workspace/amber/src/log.rs           | Rust     |         47 |          0 |          8 |         55 |
+| /home/kanimum/Workspace/amber/src/main.rs          | Rust     |         28 |          0 |          4 |         32 |
+| /home/kanimum/Workspace/amber/src/parser.rs        | Rust     |        524 |         11 |         25 |        560 |
+| /home/kanimum/Workspace/amber/src/semantic.rs      | Rust     |        274 |         12 |         18 |        304 |
+| /home/kanimum/Workspace/amber/src/util.rs          | Rust     |          0 |          1 |          1 |          2 |
+| /home/kanimum/Workspace/amber/tests/integration.rs | Rust     |          0 |          1 |          1 |          2 |
+| Total                                              |          |      1,908 |         60 |        193 |      2,161 |
++----------------------------------------------------+----------+------------+------------+------------+------------+

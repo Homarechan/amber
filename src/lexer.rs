@@ -42,7 +42,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
 
     let reserved = [
         "import", "func", "return", "for", "while", "if", "else", "case", "match", "async",
-        "await", "alloc", "free", "in",
+        "await", "alloc", "free", "in", "syscall",
     ];
 
     while let Some(&ch) = chars.peek() {

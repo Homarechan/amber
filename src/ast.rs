@@ -38,6 +38,10 @@ pub enum Statement {
         name: String,
         expr: Expression,
     },
+    Assign {
+        name: String,
+        expr: Expression,
+    },
     Return(Expression),
     If {
         cond: Expression,

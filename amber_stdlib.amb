@@ -1,0 +1,11 @@
+// Amber standard library (minimal)
+// print: i64 -> void
+// syscall: (number, arg1, arg2, ...) -> i64
+
+func print(i64 x) -> void {
+    // Linux x86_64: syscall 1 = write, fd=1, buf, len
+    // Amberでは仮に syscall(1, x, 0, 0) で出力とする（実装は環境依存）
+    syscall(1, x, 0, 0);
+}
+
+// 他の標準関数はここに追加可能
