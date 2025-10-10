@@ -6,20 +6,11 @@
 main:                                   # @main
 	.cfi_startproc
 # %bb.0:                                # %entry
-	movq	$5, -24(%rsp)
-	movq	str@GOTPCREL(%rip), %rax
-	movq	%rax, -16(%rsp)
-	movq	%rax, -8(%rsp)
+	movq	$9, -8(%rsp)
+	movl	$9, %eax
 	retq
 .Lfunc_end0:
 	.size	main, .Lfunc_end0-main
 	.cfi_endproc
                                         # -- End function
-	.type	str,@object                     # @str
-	.section	.rodata,"a",@progbits
-	.globl	str
-str:
-	.asciz	"hello"
-	.size	str, 6
-
 	.section	".note.GNU-stack","",@progbits

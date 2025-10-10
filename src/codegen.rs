@@ -89,9 +89,24 @@ impl Codegen {
                 self.generate_expression(e);
                 // expression result left on stack (no-op)
             }
-            Statement::Assign { name, expr } => {
-                self.generate_expression(expr);
-                self.emit(Inst::Store(name.clone()));
+            Statement::Assign { target, expr } => {
+                // Support assignment targets that can be either an identifier or a dereference.
+                match target {
+                    AssignTarget::Ident(name) => {
+                        // Simple local store
+                        self.generate_expression(expr);
+                        self.emit(Inst::Store(name.clone()));
+                    }
+                    AssignTarget::Deref(addr_expr) => {
+                        // For deref assignments we evaluate the RHS (value) then the address expression.
+                        // This simple stack-machine backend does not implement an indirect store instruction,
+                        // so here we generate the value and the address as placeholders.
+                        // A more complete backend would consume value and address and perform a store to memory.
+                        self.generate_expression(expr); // push value
+                        self.generate_expression(addr_expr); // push address (pointer)
+                                                             // NOTE: indirect store not modeled in this simple codegen.
+                    }
+                }
             }
             Statement::If {
                 cond,

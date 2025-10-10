@@ -42,7 +42,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
 
     let reserved = [
         "import", "func", "return", "for", "while", "if", "else", "case", "match", "async",
-        "await", "alloc", "free", "in", "syscall",
+        "await", "in",
     ];
 
     while let Some(&ch) = chars.peek() {
@@ -51,7 +51,7 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
             chars.next();
             continue;
         }
-        // Skip line comment
+        // Comments: support both line '//' and block '/* ... */'
         if ch == '/' {
             chars.next();
             if let Some(&next) = chars.peek() {
@@ -63,6 +63,28 @@ pub fn lex(input: &str) -> Result<Vec<Token>, String> {
                             break;
                         }
                         chars.next();
+                    }
+                    continue;
+                } else if next == '*' {
+                    // consume '*' and skip until closing '*/'
+                    chars.next(); // consume '*'
+                    loop {
+                        match chars.next() {
+                            Some('*') => {
+                                if let Some(&'/') = chars.peek() {
+                                    chars.next(); // consume '/'
+                                    break;
+                                } else {
+                                    // continue scanning inside comment
+                                    continue;
+                                }
+                            }
+                            Some(_) => continue,
+                            None => {
+                                // EOF reached before comment closed; treat as end of input
+                                break;
+                            }
+                        }
                     }
                     continue;
                 } else {
@@ -325,7 +347,7 @@ mod tests {
                 Token::RBracket,
                 Token::Ident("xs".into()),
                 Token::Assign,
-                Token::Reserved("alloc".into()),
+                Token::Ident("alloc".into()),
                 Token::LParen,
                 Token::Ident("i64".into()),
                 Token::Comma,

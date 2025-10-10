@@ -1,12 +1,26 @@
-// Parser module
+/*
+Parser module for Amber
+
+Supports optional top-level `import` directives with resolution and cycle detection.
+*/
 
 use crate::ast::*;
 use crate::lexer::Token;
 use crate::log;
+use std::collections::HashSet;
+use std::path::Path;
 
 pub struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    // base directory used to resolve relative imports (optional)
+    base_dir: Option<String>,
+    // additional search paths to consider when resolving import names
+    search_paths: Vec<String>,
+    // import stack used for cycle detection (stores canonical paths)
+    import_stack: Vec<String>,
+    // already imported canonical paths to avoid duplicate parsing
+    imported_done: HashSet<String>,
 }
 
 #[cfg(test)]
@@ -130,14 +144,71 @@ mod tests {
         assert!(matches!(stmts[0], Statement::Expr(_)));
         assert!(matches!(stmts[1], Statement::VarDecl { .. }));
     }
+
+    // Tests that rely on stdlib files present in the repository.
+    #[test]
+    fn parse_import_by_path_resolves_and_parses() {
+        let src = r#"
+        import "stdlib/vec_i64.amb";
+        func main() -> i64 {
+            return 0;
+        }
+        "#;
+        let prog = lex_and_parse(src).unwrap();
+        // Ensure main is present
+        assert!(prog.functions.iter().any(|f| f.name == "main"));
+        // The imported stdlib file defines vec_i64_new; ensure it was parsed and included.
+        assert!(prog.functions.iter().any(|f| f.name == "vec_i64_new"));
+    }
+
+    #[test]
+    fn parse_import_by_name_resolves_to_stdlib() {
+        let src = r#"
+        import "vec_i64";
+        func main() -> i64 {
+            return 0;
+        }
+        "#;
+        let prog = lex_and_parse(src).unwrap();
+        assert!(prog.functions.iter().any(|f| f.name == "main"));
+        // Import by name should find amber/stdlib/vec_i64.amb and include its functions.
+        assert!(prog.functions.iter().any(|f| f.name == "vec_i64_new"));
+    }
 }
 
 #[derive(Debug)]
 pub struct ParseError(pub String);
 
 impl Parser {
+    /// Backwards-compatible constructor that uses default search paths and no base dir.
     pub fn new(tokens: Vec<Token>) -> Self {
-        Parser { tokens, pos: 0 }
+        Parser {
+            tokens,
+            pos: 0,
+            base_dir: None,
+            // default search paths: current directory and 'stdlib' subdir
+            search_paths: vec![".".into(), "stdlib".into()],
+            import_stack: Vec::new(),
+            imported_done: HashSet::new(),
+        }
+    }
+
+    /// Constructor that allows configuring a base directory and extra search paths.
+    /// `base_dir` is used to resolve relative imports (when import path contains a '/'
+    /// or when a path is explicitly relative like "./foo.amb").
+    pub fn with_search_paths(
+        tokens: Vec<Token>,
+        base_dir: Option<String>,
+        search_paths: Vec<String>,
+    ) -> Self {
+        Parser {
+            tokens,
+            pos: 0,
+            base_dir,
+            search_paths,
+            import_stack: Vec::new(),
+            imported_done: HashSet::new(),
+        }
     }
 
     fn peek(&self) -> Token {
@@ -154,9 +225,155 @@ impl Parser {
     pub fn parse_program(&mut self) -> Result<Program, ParseError> {
         let mut functions = Vec::new();
         while !matches!(self.peek(), Token::Eof) {
+            // Support optional top-level imports; when encountered, resolve and parse files and
+            // merge their function definitions into the returned Program.
+            if let Token::Reserved(ref s) = self.peek() {
+                if s == "import" {
+                    let imported = self.parse_import()?;
+                    functions.extend(imported);
+                    continue;
+                }
+            }
             functions.push(self.parse_function()?);
         }
         Ok(Program { functions })
+    }
+
+    /// Parse an import directive and return the FunctionDefs defined by the imported file(s).
+    fn parse_import(&mut self) -> Result<Vec<FunctionDef>, ParseError> {
+        // consume 'import'
+        match self.next() {
+            Token::Reserved(ref s) if s == "import" => {}
+            _ => return Err(ParseError("Expected 'import'".into())),
+        }
+        // expect a string literal (or identifier as fallback)
+        let name = match self.next() {
+            Token::StringLiteral(s) => s,
+            Token::Ident(s) => s,
+            _ => return Err(ParseError("Expected import path string".into())),
+        };
+        // optional semicolon
+        if self.peek() == Token::Semicolon {
+            self.next();
+        }
+
+        // Build candidate search list. We respect configured search_paths first,
+        // then fallback to common locations (amber/, amber/stdlib/).
+        let mut candidates: Vec<String> = Vec::new();
+
+        if name.contains('/') || name.contains('\\') || name.starts_with('.') {
+            if let Some(bd) = &self.base_dir {
+                candidates.push(format!("{}/{}", bd.trim_end_matches('/'), name));
+            }
+            candidates.push(name.clone());
+            candidates.push(format!("amber/{}", name));
+        } else {
+            // Try configured search paths first
+            for sp in &self.search_paths {
+                candidates.push(format!("{}/{}.amb", sp.trim_end_matches('/'), name));
+                candidates.push(format!("{}/{}", sp.trim_end_matches('/'), name));
+            }
+            // Common fallbacks
+            candidates.push(format!("amber/{}.amb", name));
+            candidates.push(format!("amber/{}", name));
+            candidates.push(format!("amber/stdlib/{}.amb", name));
+            candidates.push(format!("amber/stdlib/{}", name));
+            candidates.push(format!("{}.amb", name));
+            candidates.push(name.clone());
+        }
+
+        // Collect files to load (allow directories containing .amb files)
+        let mut files_to_load: Vec<String> = Vec::new();
+        for cand in candidates {
+            if let Ok(md) = std::fs::metadata(&cand) {
+                if md.is_file() {
+                    files_to_load.push(cand);
+                    break;
+                } else if md.is_dir() {
+                    if let Ok(entries) = std::fs::read_dir(&cand) {
+                        let mut ambs: Vec<String> = entries
+                            .filter_map(|e| e.ok())
+                            .filter_map(|e| {
+                                let p = e.path();
+                                if p.is_file() {
+                                    if let Some(ext) = p.extension() {
+                                        if ext == "amb" {
+                                            return p.to_str().map(|s| s.to_string());
+                                        }
+                                    }
+                                }
+                                None
+                            })
+                            .collect();
+                        ambs.sort();
+                        files_to_load.extend(ambs);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if files_to_load.is_empty() {
+            return Err(ParseError(format!("Could not resolve import '{}'", name)));
+        }
+
+        // Parse each file and collect functions, with cycle detection and deduplication.
+        let mut imported_functions: Vec<FunctionDef> = Vec::new();
+        for fpath in files_to_load {
+            // canonicalize to detect cycles and duplicates robustly
+            let canon_path = match std::fs::canonicalize(&fpath) {
+                Ok(p) => p,
+                Err(_) => std::path::PathBuf::from(&fpath),
+            };
+            let canon_str = canon_path.to_string_lossy().into_owned();
+
+            // If this path is already on the import stack, we have a cycle.
+            if self.import_stack.contains(&canon_str) {
+                return Err(ParseError(format!(
+                    "Import cycle detected when importing '{}'",
+                    canon_str
+                )));
+            }
+            // If we've already fully imported this path previously, skip it.
+            if self.imported_done.contains(&canon_str) {
+                continue;
+            }
+
+            // Mark as in-progress on the stack so nested imports can detect cycles.
+            self.import_stack.push(canon_str.clone());
+
+            // Read and lex the file
+            let content = std::fs::read_to_string(&fpath).map_err(|e| {
+                ParseError(format!("Failed to read import file '{}': {}", fpath, e))
+            })?;
+            let toks = crate::lexer::lex(&content).map_err(|e| ParseError(e))?;
+
+            // Determine parent dir of the imported file to use as base_dir for its imports
+            let parent_dir = canon_path
+                .parent()
+                .and_then(|p| p.to_str())
+                .map(|s| s.to_string());
+
+            // Construct a nested parser that inherits search paths and current import state.
+            let mut nested = Parser {
+                tokens: toks,
+                pos: 0,
+                base_dir: parent_dir,
+                search_paths: self.search_paths.clone(),
+                import_stack: self.import_stack.clone(),
+                imported_done: self.imported_done.clone(),
+            };
+
+            // Parse the nested program (this may recursively import other files)
+            let prog = nested.parse_program()?;
+            imported_functions.extend(prog.functions);
+
+            // Pop the stack entry and record that we've completed importing this file.
+            self.import_stack.pop();
+            self.imported_done.insert(canon_str);
+        }
+
+        Ok(imported_functions)
     }
 
     pub fn parse_function(&mut self) -> Result<FunctionDef, ParseError> {
@@ -211,7 +428,7 @@ impl Parser {
     }
 
     fn parse_type(&mut self) -> Result<Type, ParseError> {
-        // i64, i64[], *i64 など
+        // i64, i64[], *i64 etc.
         let base = match self.next() {
             Token::Ident(s) => Type::Ident(s),
             _ => return Err(ParseError("Expected type name".into())),
@@ -258,9 +475,13 @@ impl Parser {
                 }
                 Ok(Statement::Return(expr))
             }
-            Token::Ident(_) => {
-                // 代入文: Ident = Expr;
+            Token::Ident(_) | Token::Star => {
+                // Support assignment to identifiers and to dereferenced pointers:
+                //  - Ident = Expr;
+                //  - *(...) = Expr;
                 let save_pos = self.pos;
+
+                // Try identifier assignment first (e.g., `x = expr;`)
                 if let Token::Ident(name) = self.next() {
                     if self.peek() == Token::Assign {
                         self.next();
@@ -268,15 +489,62 @@ impl Parser {
                         if self.next() != Token::Semicolon {
                             return Err(ParseError("Expected ';' after assignment".into()));
                         }
-                        return Ok(Statement::Assign { name, expr });
+                        return Ok(Statement::Assign {
+                            target: crate::ast::AssignTarget::Ident(name),
+                            expr,
+                        });
                     } else {
+                        // not an assignment, rewind
                         self.pos = save_pos;
                     }
                 } else {
+                    // if next() wasn't an Ident, rewind to try other forms
                     self.pos = save_pos;
                 }
-                // 変数宣言: Type Ident = Expr;
-                let ty = self.parse_type()?;
+
+                // Try deref assignment (e.g., `*(p + 2) = expr;`)
+                if self.peek() == Token::Star {
+                    let save2 = self.pos;
+                    // parse_primary will consume the '*' and the inner primary to produce Expression::Pointer(...)
+                    match self.parse_primary(true) {
+                        Ok(lhs_expr) => {
+                            if self.peek() == Token::Assign {
+                                self.next();
+                                let expr = self.parse_expression()?;
+                                if self.next() != Token::Semicolon {
+                                    return Err(ParseError("Expected ';' after assignment".into()));
+                                }
+                                return Ok(Statement::Assign {
+                                    target: crate::ast::AssignTarget::Deref(Box::new(lhs_expr)),
+                                    expr,
+                                });
+                            } else {
+                                // not an assignment; rewind
+                                self.pos = save2;
+                            }
+                        }
+                        Err(_) => {
+                            self.pos = save2;
+                        }
+                    }
+                }
+
+                // Fall back to previous logic: variable declaration or expression statement.
+                // Variable declaration: Type Ident = Expr;
+                let ty = match self.parse_type() {
+                    Ok(t) => t,
+                    Err(_) => {
+                        // Not a type starting here; rewind and try expression statement.
+                        self.pos = save_pos;
+                        let expr = self.parse_expression()?;
+                        if self.next() != Token::Semicolon {
+                            return Err(ParseError(
+                                "Expected ';' after expression statement".into(),
+                            ));
+                        }
+                        return Ok(Statement::Expr(expr));
+                    }
+                };
                 if let Token::Ident(_) = self.peek() {
                     let name = match self.next() {
                         Token::Ident(s) => s,
@@ -292,24 +560,37 @@ impl Parser {
                         }
                         return Ok(Statement::VarDecl { ty, name, expr });
                     } else {
+                        // Not a declaration; rewind to saved position and parse as expr stmt.
                         self.pos = save_pos;
+                        let expr = self.parse_expression()?;
+                        if self.next() != Token::Semicolon {
+                            return Err(ParseError(
+                                "Expected ';' after expression statement".into(),
+                            ));
+                        }
+                        return Ok(Statement::Expr(expr));
                     }
                 } else {
+                    // Not a declaration; rewind and parse expression
                     self.pos = save_pos;
+                    let expr = self.parse_expression()?;
+                    if self.next() != Token::Semicolon {
+                        return Err(ParseError("Expected ';' after expression statement".into()));
+                    }
+                    Ok(Statement::Expr(expr))
                 }
-                let expr = self.parse_expression()?;
-                if self.next() != Token::Semicolon {
-                    return Err(ParseError("Expected ';' after expression statement".into()));
-                }
-                Ok(Statement::Expr(expr))
             }
             Token::Reserved(ref s) if s == "if" => {
                 self.next();
                 let cond = self.parse_expression()?;
                 let then_block = self.parse_block()?;
-                let else_block = if self.peek() == Token::Reserved("else".into()) {
-                    self.next();
-                    Some(self.parse_block()?)
+                let else_block = if let Token::Reserved(ref t) = self.peek() {
+                    if t == "else" {
+                        self.next();
+                        Some(self.parse_block()?)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -325,7 +606,12 @@ impl Parser {
                     Token::Ident(s) => s,
                     _ => return Err(ParseError("Expected loop variable name".into())),
                 };
-                if self.next() != Token::Reserved("in".into()) {
+                // expect 'in'
+                if let Token::Reserved(ref r) = self.next() {
+                    if r != "in" {
+                        return Err(ParseError("Expected 'in' in for statement".into()));
+                    }
+                } else {
                     return Err(ParseError("Expected 'in' in for statement".into()));
                 }
                 let expr = self.parse_expression()?;
@@ -373,14 +659,13 @@ impl Parser {
         }
     }
 
-    // 演算子の優先順位テーブル（簡易）
+    // precedence table (simple)
     fn get_precedence(tok: &Token) -> usize {
         match tok {
             Token::Plus | Token::Minus => 10,
             Token::Star | Token::Slash => 20,
             Token::Lt | Token::Gt | Token::Le | Token::Ge | Token::Eq | Token::Ne => 5,
             Token::And | Token::Or => 3,
-            // Token::Comma は演算子ではない
             _ => 0,
         }
     }
@@ -473,7 +758,7 @@ impl Parser {
                 if self.peek() != Token::RBracket {
                     return Err(ParseError("Expected ']' in array literal".into()));
                 }
-                self.next(); // ここでのみ ']' を消費
+                self.next(); // consume ']'
                 Ok(Expression::ArrayLiteral(elems))
             }
             Token::Star => {
@@ -498,11 +783,49 @@ impl Parser {
             Token::RBrace | Token::Semicolon | Token::Eof => {
                 Err(ParseError("No primary expression".into()))
             }
-            Token::Reserved(_) => {
-                if is_first {
-                    Err(ParseError("Expected expression".into()))
+            Token::Reserved(ref s) => {
+                // Allow certain reserved words to be used as function names (syscall, alloc, free)
+                // so calls like `syscall(...)`, `alloc(...)`, `free(...)` parse as function calls.
+                if s == "syscall" || s == "alloc" || s == "free" {
+                    // consume the reserved token and treat it as a function name
+                    let name = match self.next() {
+                        Token::Reserved(n) => n,
+                        _ => s.clone(),
+                    };
+                    if self.peek() == Token::LParen {
+                        self.next(); // consume '('
+                        let mut args = Vec::new();
+                        while self.peek() != Token::RParen {
+                            // Allow for empty argument list or trailing comma
+                            if self.peek() == Token::Comma {
+                                self.next();
+                                continue;
+                            }
+                            args.push(self.parse_expression()?);
+                            if self.peek() == Token::Comma {
+                                self.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        if self.next() != Token::RParen {
+                            return Err(ParseError("Expected ')' in function call".into()));
+                        }
+                        Ok(Expression::Call { func: name, args })
+                    } else {
+                        // Reserved used without call; fall back to original behavior
+                        if is_first {
+                            Err(ParseError("Expected expression".into()))
+                        } else {
+                            Err(ParseError("No primary expression".into()))
+                        }
+                    }
                 } else {
-                    Err(ParseError("No primary expression".into()))
+                    if is_first {
+                        Err(ParseError("Expected expression".into()))
+                    } else {
+                        Err(ParseError("No primary expression".into()))
+                    }
                 }
             }
             other => Err(ParseError(format!(
@@ -531,12 +854,12 @@ impl Parser {
                 break;
             }
             let op_token = self.next();
-            // 右辺は式の先頭ではない
+            // rhs is not a primary start
             let rhs = match self.parse_primary(false) {
                 Ok(expr) => {
-                    // さらに右結合演算子があれば再帰
-                    let rhs = self.parse_binary_expr(prec + 1);
-                    match rhs {
+                    // if there's a higher precedence operator to the right, parse it
+                    let rhs_res = self.parse_binary_expr(prec + 1);
+                    match rhs_res {
                         Ok(expr2) => expr2,
                         Err(_) => expr,
                     }

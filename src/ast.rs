@@ -32,14 +32,21 @@ pub struct Block {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum AssignTarget {
+    Ident(String),
+    Deref(Box<Expression>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
     VarDecl {
         ty: Type,
         name: String,
         expr: Expression,
     },
+    // Assignment now supports assigning to an identifier or to a dereferenced pointer (e.g. `*p = x;`)
     Assign {
-        name: String,
+        target: AssignTarget,
         expr: Expression,
     },
     Return(Expression),

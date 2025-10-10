@@ -1,0 +1,70 @@
+/*
+  vec_i64.amb
+  A minimal i64 dynamic-vector library written in Amber source.
+
+  Layout:
+    The vector is a contiguous allocation with the following memory layout (each
+    entry is an i64, and pointer arithmetic is in units of i64):
+      offset 0: len (i64)
+      offset 1: cap (i64)
+      offset 2: data[0]
+      offset 3: data[1]
+      ...
+
+  Notes:
+    - This tiny stdlib deliberately keeps vector logic simple. `vec_i64_push`
+      will append an element only if capacity permits (no automatic resize).
+    - Allocation uses `alloc_bytes(bytes)` (provided by the compiler/runtime).
+      Freeing uses `free(ptr, size_bytes)`.
+    - All sizes are computed in bytes: i64 is 8 bytes, so total bytes =
+      (cap + 2) * 8.
+*/
+
+func vec_i64_new(i64 cap) -> i64* {
+    // allocate header (2 * i64) + cap elements
+    i64* p = alloc_bytes((cap + 2) * 8);
+    // initialize length = 0, capacity = cap
+    *(p + 0) = 0;
+    *(p + 1) = cap;
+    return p;
+}
+
+func vec_i64_len(i64* v) -> i64 {
+    return *(v + 0);
+}
+
+func vec_i64_cap(i64* v) -> i64 {
+    return *(v + 1);
+}
+
+// Pushes `val` onto the vector if there is capacity.
+// Returns the (possibly new) vector pointer. In this minimal implementation
+// no resizing is performed; if capacity is exhausted the original pointer is
+// returned unchanged.
+func vec_i64_push(i64* v, i64 val) -> i64* {
+    i64 len = *(v + 0);
+    i64 cap = *(v + 1);
+    if len < cap {
+        // store at data offset (data begins at v + 2)
+        *(v + 2 + len) = val;
+        *(v + 0) = len + 1;
+        return v;
+    } else {
+        // capacity exhausted; no resize in this simple stdlib
+        return v;
+    }
+}
+
+func vec_i64_get(i64* v, i64 idx) -> i64 {
+    return *(v + 2 + idx);
+}
+
+func vec_i64_set(i64* v, i64 idx, i64 val) -> void {
+    *(v + 2 + idx) = val;
+}
+
+// Free the vector's memory. Caller must ensure vector is not used after this.
+func vec_i64_free(i64* v) -> void {
+    i64 cap = *(v + 1);
+    free(v, (cap + 2) * 8);
+}

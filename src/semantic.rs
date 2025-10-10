@@ -70,6 +70,58 @@ impl SemanticAnalyzer {
             "print".to_string(),
             (vec![Type::Ident("i64".into())], Type::Ident("void".into())),
         );
+
+        // syscall: (i64, i64, ..., i64) -> i64 (model as 7 i64 args for semantic checking)
+        self.functions.insert(
+            "syscall".to_string(),
+            (
+                vec![
+                    Type::Ident("i64".into()),
+                    Type::Ident("i64".into()),
+                    Type::Ident("i64".into()),
+                    Type::Ident("i64".into()),
+                    Type::Ident("i64".into()),
+                    Type::Ident("i64".into()),
+                    Type::Ident("i64".into()),
+                ],
+                Type::Ident("i64".into()),
+            ),
+        );
+
+        // alloc and free: provide semantic signatures so library-level Amber code can call them.
+        // Historically `alloc(type_placeholder, count)` is supported (returns i64* where elements are i64).
+        // Introduce `alloc_bytes(n)` which allocates `n` bytes and returns an i64* (pointer to i64 used as a generic pointer).
+        // `free` takes a pointer and (optionally) a size and returns void (see registration below).
+        self.functions.insert(
+            "alloc".to_string(),
+            (
+                vec![Type::Ident("i64".into()), Type::Ident("i64".into())],
+                Type::Pointer(Box::new(Type::Ident("i64".into()))),
+            ),
+        );
+        // New primitive: allocate raw bytes (n)
+        self.functions.insert(
+            "alloc_bytes".to_string(),
+            (
+                vec![Type::Ident("i64".into())],
+                Type::Pointer(Box::new(Type::Ident("i64".into()))),
+            ),
+        );
+
+        // Allow free to be called either with a pointer only or with (pointer, size).
+        // For simplicity at the semantic level we register the (ptr, size) signature so that
+        // calls that provide a size typecheck. Calls with a single argument still typecheck
+        // if the compiler later treats missing args as allowed (codegen handles both forms).
+        self.functions.insert(
+            "free".to_string(),
+            (
+                vec![
+                    Type::Pointer(Box::new(Type::Ident("i64".into()))),
+                    Type::Ident("i64".into()),
+                ],
+                Type::Ident("void".into()),
+            ),
+        );
         // Register user-defined functions
         for func in &prog.functions {
             if self.functions.contains_key(&func.name) {
@@ -130,18 +182,36 @@ impl SemanticAnalyzer {
                 }
                 self.declare(name.clone(), ty.clone())
             }
-            Statement::Assign { name, expr } => {
-                let ty = self
-                    .lookup(name)
-                    .ok_or_else(|| SemanticError(format!("Undefined variable {}", name)))?;
-                let expr_ty: Type = self.expr_type(expr)?;
-                if expr_ty != ty {
-                    return Err(SemanticError(format!(
-                        "Type mismatch for {}: declared {:?}, found {:?}",
-                        name, ty, expr_ty
-                    )));
+            Statement::Assign { target, expr } => {
+                // Assignment target can be either an identifier or a dereference (e.g. *(p + 2))
+                match target {
+                    AssignTarget::Ident(name) => {
+                        let ty = self
+                            .lookup(name)
+                            .ok_or_else(|| SemanticError(format!("Undefined variable {}", name)))?;
+                        let expr_ty: Type = self.expr_type(expr)?;
+                        if expr_ty != ty {
+                            return Err(SemanticError(format!(
+                                "Type mismatch for {}: declared {:?}, found {:?}",
+                                name, ty, expr_ty
+                            )));
+                        }
+                        Ok(())
+                    }
+                    AssignTarget::Deref(inner) => {
+                        // `inner` is an Expression representing the dereference target (e.g., Expression::Pointer(...))
+                        // Compute the type of the dereferenced LHS (expr_type will return the inner type for Pointer).
+                        let lhs_ty: Type = self.expr_type(inner)?;
+                        let expr_ty: Type = self.expr_type(expr)?;
+                        if lhs_ty != expr_ty {
+                            return Err(SemanticError(format!(
+                                "Type mismatch for deref assignment: expected {:?}, found {:?}",
+                                lhs_ty, expr_ty
+                            )));
+                        }
+                        Ok(())
+                    }
                 }
-                Ok(())
             }
             Statement::Return(expr) => {
                 // Analyze the return expression and ensure it matches current function return type
@@ -204,7 +274,10 @@ impl SemanticAnalyzer {
     fn expr_type(&mut self, expr: &Expression) -> Result<Type, SemanticError> {
         match expr {
             Expression::Number(_) => Ok(Type::Ident("i64".into())),
-            Expression::StringLiteral(_) => Ok(Type::Ident("string".into())),
+            // Represent string literals as a pointer (i64*) in the semantic type system.
+            // This lets string values be treated like pointer/heap objects and aligns with
+            // the LLVM lowering which produces an i64* for string literals.
+            Expression::StringLiteral(_) => Ok(Type::Pointer(Box::new(Type::Ident("i64".into())))),
             Expression::Ident(name) => {
                 if let Some(t) = self.lookup(name) {
                     Ok(t)
@@ -234,10 +307,29 @@ impl SemanticAnalyzer {
                 let rty = self.expr_type(rhs)?;
                 match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
+                        // Support pointer arithmetic: pointer +/- i64 (and i64 + pointer for add).
+                        // If either side is a Pointer and the other is an i64, yield the Pointer(inner).
+                        match (&lty, &rty) {
+                            (Type::Pointer(inner), Type::Ident(id)) if id == "i64" => {
+                                if matches!(op, BinOp::Add | BinOp::Sub) {
+                                    return Ok(Type::Pointer(inner.clone()));
+                                }
+                            }
+                            (Type::Ident(id), Type::Pointer(inner)) if id == "i64" => {
+                                // i64 + pointer is allowed (commutative add), pointer - i64 handled above
+                                if matches!(op, BinOp::Add) {
+                                    return Ok(Type::Pointer(inner.clone()));
+                                }
+                            }
+                            _ => {}
+                        }
+                        // Fallback: both operands must be i64 for arithmetic operations
                         if lty == Type::Ident("i64".into()) && rty == Type::Ident("i64".into()) {
                             Ok(Type::Ident("i64".into()))
                         } else {
-                            Err(SemanticError("Arithmetic operands must be i64".into()))
+                            Err(SemanticError(
+                                "Arithmetic operands must be i64 or pointer+i64".into(),
+                            ))
                         }
                     }
                     BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge | BinOp::Eq | BinOp::Ne => {
@@ -277,6 +369,14 @@ impl SemanticAnalyzer {
                 }
             }
             Expression::Call { func, args } => {
+                // Relaxed handling for `syscall`: syscall arguments are allowed to be a mix of
+                // integers and pointers, so performing strict per-argument type equality checks
+                // is too limiting at the semantic level. Accept any syscall call and treat its
+                // return type as i64.
+                if func == "syscall" {
+                    return Ok(Type::Ident("i64".into()));
+                }
+
                 if let Some((param_tys, ret_ty)) = self.functions.get(func) {
                     let param_tys_cloned: Vec<Type> = param_tys.clone();
                     let ret_ty_cloned = ret_ty.clone();
